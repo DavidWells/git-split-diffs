@@ -271,6 +271,26 @@ export class SpannedString<T> {
         return charWidths;
     }
 
+    /**
+     * Whether the predicate accepts the attribute of any span on the string,
+     * wherever that span starts and ends.
+     */
+    someAttribute(predicate: (attribute: T) => boolean): boolean {
+        const spanMarkers = this._spanMarkers;
+        for (let index = 0; index < spanMarkers.length; index++) {
+            const spans = spanMarkers[index];
+            if (spans === undefined) {
+                continue;
+            }
+            for (const span of spans) {
+                if (span.isStart && predicate(span.attribute)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     *iterSubstrings(): IterableIterator<[string, T[]]> {
         const activeSpansById = new Map<number, Span<T>>();
 
