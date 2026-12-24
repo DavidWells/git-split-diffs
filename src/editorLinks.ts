@@ -77,20 +77,32 @@ export function createEditorLink(
     return `__EDITOR_LINK__${url}__${display}__EDITOR_LINK_END__`;
 }
 
+// Pattern that matches any character including ANSI escape codes
+// (?:\x1b\[[0-9;]*m)? optionally matches ANSI color codes
+const ANSI_PATTERN = '(?:[\\s\\S]|(?:\\x1b\\[[0-9;]*m))+?';
+
+// File links first, then editor links (for line numbers). The pattern handles
+// ANSI codes between delimiters. String.replace resets lastIndex of a global
+// regex before and after it runs, so these can be shared between calls.
+const LINK_MARKERS = ['FILE_LINK', 'EDITOR_LINK'].map((marker) => ({
+    start: `__${marker}__`,
+    regex: new RegExp(
+        `__${marker}__(${ANSI_PATTERN})__(${ANSI_PATTERN})__${marker}_END__`,
+        'g'
+    ),
+}));
+
 /**
  * Replaces editor link markers with actual ANSI escape sequences
  * The regex needs to handle ANSI color codes that might be inserted by chalk
  */
 export function replaceEditorLinks(text: string): string {
-    // Pattern that matches any character including ANSI escape codes
-    // (?:\x1b\[[0-9;]*m)? optionally matches ANSI color codes
-    const ansiPattern = '(?:[\\s\\S]|(?:\\x1b\\[[0-9;]*m))+?';
-
-    // Replace file links, then editor links (for line numbers) - pattern
-    // handles ANSI codes between delimiters
-    for (const marker of ['FILE_LINK', 'EDITOR_LINK']) {
-        const linkRegex = new RegExp(`__${marker}__(${ansiPattern})__(${ansiPattern})__${marker}_END__`, 'g');
-        text = text.replace(linkRegex, (match, url, display) => {
+    for (const { start, regex } of LINK_MARKERS) {
+        // Every match begins with the marker's opening text
+        if (!text.includes(start)) {
+            continue;
+        }
+        text = text.replace(regex, (match, url, display) => {
             // Strip ANSI codes from url and display to get clean values
             const cleanUrl = url.replace(/\x1b\[[0-9;]*m/g, '');
             const cleanDisplay = display.replace(/\x1b\[[0-9;]*m/g, '');
