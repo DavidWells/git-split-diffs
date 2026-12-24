@@ -76,7 +76,9 @@ export class SpannedString<T> {
         const endIndex = startIndex + string.length;
 
         this._string += string;
-        this._spanMarkers = this._spanMarkers.concat(new Array(string.length));
+        // One empty marker slot per new character. The array belongs to this
+        // string alone, so it can grow in place.
+        this._spanMarkers.length += string.length;
 
         for (const attribute of attributes) {
             this.addSpan(startIndex, endIndex, attribute);
@@ -90,16 +92,16 @@ export class SpannedString<T> {
 
         // The trailing span marker of this string and leading span marker of
         // the other string will overlap, so we need to merge it
-        const spanMarkers = this._spanMarkers.concat(
-            new Array(other._spanMarkers.length - 1)
-        );
-        const overlappingSpanIndex = this._spanMarkers.length - 1;
-        for (
-            let otherIndex = 0;
-            otherIndex < other._spanMarkers.length;
-            otherIndex++
-        ) {
-            const otherSpans = other._spanMarkers[otherIndex];
+        // Grows in place, like appendString. Appending a string to itself
+        // reads from a copy of the markers, as if they had not grown yet.
+        const otherSpanMarkers =
+            other === this ? other._spanMarkers.slice() : other._spanMarkers;
+        const otherLength = otherSpanMarkers.length;
+        const spanMarkers = this._spanMarkers;
+        const overlappingSpanIndex = spanMarkers.length - 1;
+        spanMarkers.length += otherLength - 1;
+        for (let otherIndex = 0; otherIndex < otherLength; otherIndex++) {
+            const otherSpans = otherSpanMarkers[otherIndex];
             if (otherSpans) {
                 const index = otherIndex + overlappingSpanIndex;
                 spanMarkers[index] = spanMarkers[index] ?? [];
@@ -112,7 +114,6 @@ export class SpannedString<T> {
                 );
             }
         }
-        this._spanMarkers = spanMarkers;
         this._nextId = this._nextId + other._nextId;
 
         return this;

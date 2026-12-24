@@ -373,3 +373,122 @@ test('fillWidth pads to the screen width', () => {
     expect(S().appendString('abcdef').fillWidth(5).getString()).toEqual('abcdef');
     expect(S().fillWidth(3, '─').getString()).toEqual('───');
 });
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+/**
+ * appendString and appendSpannedString as they were when each call copied
+ * the marker array (Array.prototype.concat) instead of growing it in place.
+ */
+class CopyingSpannedString<T> extends SpannedString<T> {
+    static make<T>() {
+        return new CopyingSpannedString<T>('', [undefined], 0);
+    }
+
+    appendString(string: string, ...attributes: T[]): SpannedString<T> {
+        const self = this as any;
+        const startIndex = self._string.length;
+        const endIndex = startIndex + string.length;
+        self._string += string;
+        self._spanMarkers = self._spanMarkers.concat(new Array(string.length));
+        for (const attribute of attributes) {
+            this.addSpan(startIndex, endIndex, attribute);
+        }
+        return this;
+    }
+
+    appendSpannedString(other: SpannedString<T>): SpannedString<T> {
+        const self = this as any;
+        const otherAny = other as any;
+        self._string = self._string.concat(otherAny._string);
+        const spanMarkers = self._spanMarkers.concat(
+            new Array(otherAny._spanMarkers.length - 1)
+        );
+        const overlappingSpanIndex = self._spanMarkers.length - 1;
+        for (
+            let otherIndex = 0;
+            otherIndex < otherAny._spanMarkers.length;
+            otherIndex++
+        ) {
+            const otherSpans = otherAny._spanMarkers[otherIndex];
+            if (otherSpans) {
+                const index = otherIndex + overlappingSpanIndex;
+                spanMarkers[index] = spanMarkers[index] ?? [];
+                spanMarkers[index]?.push(
+                    ...otherSpans.map((span: any) => ({
+                        ...span,
+                        id: span.id + self._nextId,
+                    }))
+                );
+            }
+        }
+        self._spanMarkers = spanMarkers;
+        self._nextId = self._nextId + otherAny._nextId;
+        return this;
+    }
+}
+/* eslint-enable @typescript-eslint/no-explicit-any */
+
+test('appending in place gives the same strings and spans as copying', () => {
+    let seed = 0x51f15e;
+    const random = (n: number) => {
+        seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+        return Math.floor((seed / 0x80000000) * n);
+    };
+    const words = ['', 'a', 'bc', 'def ', '日本', '  ', 'x'.repeat(9)];
+    const tags = ['b', 'i', 'u', 'em'];
+
+    for (let round = 0; round < 400; round++) {
+        // the same operations on a pair of strings: [in place, copying]
+        const pairs: [SpannedString<string>, SpannedString<string>][] = [
+            [S(), CopyingSpannedString.make<string>()],
+            [S(), CopyingSpannedString.make<string>()],
+        ];
+        for (let step = 0; step < 14; step++) {
+            const [a, b] = pairs[random(pairs.length)];
+            const length = a.getString().length;
+            switch (random(6)) {
+                case 0:
+                case 1: {
+                    const word = words[random(words.length)];
+                    const attributes = tags.slice(0, random(3));
+                    a.appendString(word, ...attributes);
+                    b.appendString(word, ...attributes);
+                    break;
+                }
+                case 2: {
+                    // spans may end past the end of the string (fillWidth
+                    // callers do that for wide characters)
+                    const start = random(length + 1);
+                    const end = start + random(length + 4);
+                    const tag = tags[random(tags.length)];
+                    a.addSpan(start, end, tag);
+                    b.addSpan(start, end, tag);
+                    break;
+                }
+                case 3: {
+                    // append another string, sometimes the string itself
+                    const [otherA, otherB] = pairs[random(pairs.length)];
+                    a.appendSpannedString(otherA);
+                    b.appendSpannedString(otherB);
+                    break;
+                }
+                case 4: {
+                    const start = random(length + 1);
+                    const end = start + random(length - start + 1);
+                    expect(apply(a.slice(start, end))).toEqual(
+                        apply(b.slice(start, end))
+                    );
+                    break;
+                }
+                default: {
+                    const width = a.getWidth() + random(4);
+                    a.fillWidth(width);
+                    b.fillWidth(width);
+                    break;
+                }
+            }
+            expect(a.getString()).toEqual(b.getString());
+            expect(apply(a)).toEqual(apply(b));
+        }
+    }
+});
