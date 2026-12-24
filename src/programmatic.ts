@@ -6,7 +6,10 @@ import * as path from 'path';
 import { fileURLToPath } from 'url';
 import { getContextForConfig } from './context';
 import { getConfig } from './getConfig';
-import { transformContentsStreaming } from './transformContentsStreaming';
+import {
+  iterTransformedLines,
+  transformContentsStreaming,
+} from './transformContentsStreaming';
 
 // Get the directory of the current module
 const __filename = fileURLToPath(import.meta.url);
@@ -110,6 +113,13 @@ function getTerminalSize(): { columns: number; rows: number } {
   return spawnedTermSize;
 }
 
+// String.prototype.isWellFormed needs Node 20; before that any surrogate
+// sends the line through the (then harmless) UTF-8 round trip.
+const hasUnpairedSurrogate: (text: string) => boolean =
+  typeof (String.prototype as { isWellFormed?: unknown }).isWellFormed === 'function'
+    ? (text) => !(text as unknown as { isWellFormed(): boolean }).isWellFormed()
+    : (text) => /[\uD800-\uDFFF]/.test(text);
+
 /**
  * Format a git diff string with split diffs styling
  *
@@ -178,6 +188,19 @@ export async function formatDiff(
 
   // Capture output to string
   let output = '';
+
+  if (typeof diffContent === 'string') {
+    // Collect the lines directly. Piping them through a Writable encoded each
+    // line to UTF-8 and decoded it again, which only changes a line with an
+    // unpaired surrogate (it becomes U+FFFD); those still take that round trip.
+    for await (const line of iterTransformedLines(context, inputStream)) {
+      output += hasUnpairedSurrogate(line)
+        ? Buffer.from(line, 'utf8').toString()
+        : line;
+    }
+    return output;
+  }
+
   const outputStream = new Writable({
     write(chunk, encoding, callback) {
       output += chunk.toString();
