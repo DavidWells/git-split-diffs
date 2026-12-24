@@ -12,6 +12,26 @@ type Span<T> = {
     isStart: boolean;
 };
 
+/**
+ * Whether a link marker can open anywhere in the string. `getCharWidths`
+ * only leaves its "outside a marker" state after reading one of these.
+ */
+function hasLinkMarkerStart(string: string): boolean {
+    return (
+        string.includes('__EDITOR_LINK__') || string.includes('__FILE_LINK__')
+    );
+}
+
+/**
+ * Screen width of the UTF-16 code unit at `index`. Printable ASCII is one
+ * column wide in wcwidth's tables (not a control character, below the first
+ * combining character U+0300 and the first wide character U+1100).
+ */
+function charWidth(string: string, index: number): number {
+    const code = string.charCodeAt(index);
+    return code >= 0x20 && code < 0x7f ? 1 : wcwidth(string[index]);
+}
+
 export class SpannedString<T> {
     private _string: string = '';
     private _spanMarkers: (Span<T>[] | undefined)[] = [undefined];
@@ -180,7 +200,17 @@ export class SpannedString<T> {
      * Link markers are excluded from width calculation.
      */
     getWidth(): number {
-        return this.getCharWidths().reduce((a, b) => a + b, 0);
+        const string = this._string;
+        if (hasLinkMarkerStart(string)) {
+            return this.getCharWidths().reduce((a, b) => a + b, 0);
+        }
+        // No link marker: every character counts, so add the widths up
+        // without building the per-character array.
+        let width = 0;
+        for (let i = 0; i < string.length; i++) {
+            width += charWidth(string, i);
+        }
+        return width;
     }
 
     /**
@@ -188,6 +218,16 @@ export class SpannedString<T> {
      * Editor link and file link markers are treated as zero-width.
      */
     getCharWidths(): number[] {
+        if (!hasLinkMarkerStart(this._string)) {
+            // No link marker can start, so no character is inside one.
+            const string = this._string;
+            const widths: number[] = [];
+            for (let i = 0; i < string.length; i++) {
+                widths.push(charWidth(string, i));
+            }
+            return widths;
+        }
+
         const charWidths: number[] = [];
         let insideMarker = false;
         let markerBuffer = '';

@@ -1,3 +1,4 @@
+import wcwidth from 'wcwidth';
 import { SpannedString } from './SpannedString';
 
 function S() {
@@ -277,4 +278,98 @@ describe('appendSpannedString', () => {
         expect(apply(b)).toEqual('<i>two</i>');
         expect(apply(c)).toEqual('<em><u><i>two</i></u></em>');
     });
+});
+
+/**
+ * The width algorithm as it was before the fast path for strings without
+ * link markers: one state machine over every UTF-16 code unit.
+ */
+function referenceCharWidths(string: string): number[] {
+    const charWidths: number[] = [];
+    let insideMarker = false;
+    let markerBuffer = '';
+    const markerStart = ['__EDITOR_LINK__', '__FILE_LINK__'];
+    const markerEnd = ['__EDITOR_LINK_END__', '__FILE_LINK_END__'];
+
+    for (let i = 0; i < string.length; i++) {
+        const char = string[i];
+        if (!insideMarker) {
+            markerBuffer += char;
+            const foundMarker = markerStart.find((marker) =>
+                markerBuffer.endsWith(marker)
+            );
+            if (foundMarker) {
+                insideMarker = true;
+                for (let j = 0; j < foundMarker.length; j++) {
+                    charWidths[charWidths.length - foundMarker.length + j] = 0;
+                }
+                markerBuffer = '';
+            } else {
+                charWidths.push(wcwidth(char));
+                if (markerBuffer.length > 20) {
+                    markerBuffer = markerBuffer.slice(-20);
+                }
+            }
+        } else {
+            markerBuffer += char;
+            charWidths.push(0);
+            if (markerEnd.some((marker) => markerBuffer.endsWith(marker))) {
+                insideMarker = false;
+                markerBuffer = '';
+            }
+        }
+    }
+    return charWidths;
+}
+
+test('widths match the per-character state machine', () => {
+    const atoms = [
+        'a', 'Z', ' ', '~', '_', '__', '0', '\t', '\n', '\x00', '\x1b[31m',
+        '\x7f', '\u0080', '\u009f', '\u00a0', 'é', 'e\u0301', '\u200b', '─',
+        '■', '日本', 'ＡＢ', '한', '\u1160', '😀', '\ud83d', '\ude00', '👨‍👩‍👧',
+        '\u2329', '\ufe0f', '\uffe0', '\uffff',
+        '__EDITOR_LINK__', '__EDITOR_LINK_END__', '__FILE_LINK__',
+        '__FILE_LINK_END__', '__EDITOR_LINK_', '_FILE_LINK__', 'LINK__',
+        '__EDITOR_LINK__cursor://file/a/b.ts:1:1__12__EDITOR_LINK_END__',
+        '__FILE_LINK__file:///a/b.ts__b.ts__FILE_LINK_END__',
+    ];
+    const strings: string[] = ['', ...atoms];
+    // every UTF-16 code unit on its own, and between ASCII characters
+    for (let code = 0; code <= 0xffff; code++) {
+        strings.push(String.fromCharCode(code));
+        if (code % 97 === 0) {
+            strings.push(`ab${String.fromCharCode(code)}cd`);
+        }
+    }
+    // seeded random concatenations of the atoms
+    let seed = 0x2f6e2b1;
+    const random = () => {
+        seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+        return seed / 0x80000000;
+    };
+    for (let i = 0; i < 6000; i++) {
+        let string = '';
+        const parts = 1 + Math.floor(random() * 12);
+        for (let j = 0; j < parts; j++) {
+            string += atoms[Math.floor(random() * atoms.length)];
+        }
+        strings.push(string);
+    }
+
+    for (const string of strings) {
+        const expected = referenceCharWidths(string);
+        const spanned = S().appendString(string);
+        const actual = spanned.getCharWidths();
+        // toEqual ignores the "-1" property the state machine sets for a
+        // marker at the very start, so compare the indexed values and sums
+        expect(Array.from(actual)).toEqual(Array.from(expected));
+        expect(spanned.getWidth()).toBe(expected.reduce((a, b) => a + b, 0));
+    }
+});
+
+test('fillWidth pads to the screen width', () => {
+    expect(S().appendString('ab').fillWidth(5).getString()).toEqual('ab   ');
+    expect(S().appendString('日本').fillWidth(5).getString()).toEqual('日本 ');
+    expect(S().appendString('abcdef').fillWidth(5).getString()).toEqual('abcdef');
+    expect(S().fillWidth(3, '─').getString()).toEqual('───');
 });
