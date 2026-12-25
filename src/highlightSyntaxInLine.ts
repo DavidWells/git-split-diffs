@@ -30,8 +30,46 @@ function parseShikiColor(token: shiki.ThemedToken): ThemeColor {
     return themeColor;
 }
 
-/** Per highlighter, the languages whose loadLanguage call has completed. */
-const loadedLanguages = new WeakMap<shiki.Highlighter, Set<string>>();
+/** What one token adds to a line: addSpan's arguments. */
+type TokenSpan = [startIndex: number, endIndex: number, color: ThemeColor];
+
+type HighlighterState = {
+    /** Languages whose loadLanguage call has completed. */
+    loaded: Set<string>;
+    /** loadLanguage calls for a language not yet in `loaded` that are running. */
+    pendingLoads: number;
+    /** Token spans by theme and language, then by the text of the line. */
+    spansByLine: Map<string, Map<string, TokenSpan[]>>;
+    /** Total length of the line texts held in `spansByLine`. */
+    cachedChars: number;
+};
+
+// A diff repeats lines (blank and brace-only lines, imports, the same
+// change in many files), and every line is tokenized on its own, from the
+// grammar's initial state. Longer lines rarely repeat.
+const MAX_CACHED_LINE_LENGTH = 200;
+const MAX_CACHED_CHARS = 1_000_000;
+
+const highlighterStates = new WeakMap<shiki.Highlighter, HighlighterState>();
+
+function getHighlighterState(highlighter: shiki.Highlighter): HighlighterState {
+    let state = highlighterStates.get(highlighter);
+    if (state === undefined) {
+        state = {
+            loaded: new Set(),
+            pendingLoads: 0,
+            spansByLine: new Map(),
+            cachedChars: 0,
+        };
+        highlighterStates.set(highlighter, state);
+    }
+    return state;
+}
+
+function forgetSpans(state: HighlighterState): void {
+    state.spansByLine.clear();
+    state.cachedChars = 0;
+}
 
 export async function highlightSyntaxInLine(
     line: FormattedString,
@@ -47,27 +85,63 @@ export async function highlightSyntaxInLine(
     // Loading a language that this highlighter already has changes nothing,
     // but shiki still resolves it and walks every loaded language, once per
     // line. Ask only until a load of the language has finished.
-    let loaded = loadedLanguages.get(highlighter);
-    if (loaded === undefined) {
-        loaded = new Set();
-        loadedLanguages.set(highlighter, loaded);
-    }
-    if (!loaded.has(language)) {
-        await highlighter.loadLanguage(language);
-        loaded.add(language);
+    const state = getHighlighterState(highlighter);
+    if (!state.loaded.has(language)) {
+        // A new language can change how other languages tokenize (shiki
+        // rebuilds the grammars that embed it). Remembered spans are not
+        // used while such a load runs and are dropped when it ends.
+        state.pendingLoads++;
+        try {
+            await highlighter.loadLanguage(language);
+            state.loaded.add(language);
+        } finally {
+            state.pendingLoads--;
+            forgetSpans(state);
+        }
     }
 
-    const { tokens } = highlighter.codeToTokens(line.getString(), {
+    // No await from here on, so the highlighter cannot change in between.
+    const text = line.getString();
+    const remember =
+        state.pendingLoads === 0 && text.length <= MAX_CACHED_LINE_LENGTH;
+    const cacheKey = `${theme}\n${language}`;
+    if (remember) {
+        const spans = state.spansByLine.get(cacheKey)?.get(text);
+        if (spans !== undefined) {
+            for (const span of spans) {
+                line.addSpan(span[0], span[1], span[2]);
+            }
+            return;
+        }
+    }
+
+    const { tokens } = highlighter.codeToTokens(text, {
         includeExplanation: false,
         lang: language,
         theme,
     });
 
+    const spans: TokenSpan[] = [];
     for (const token of tokens.flat()) {
-        line.addSpan(
+        const span: TokenSpan = [
             token.offset,
             token.offset + token.content.length,
-            parseShikiColor(token)
-        );
+            parseShikiColor(token),
+        ];
+        spans.push(span);
+        line.addSpan(span[0], span[1], span[2]);
+    }
+
+    if (remember) {
+        if (state.cachedChars + text.length > MAX_CACHED_CHARS) {
+            forgetSpans(state);
+        }
+        let byLine = state.spansByLine.get(cacheKey);
+        if (byLine === undefined) {
+            byLine = new Map();
+            state.spansByLine.set(cacheKey, byLine);
+        }
+        byLine.set(text, spans);
+        state.cachedChars += text.length;
     }
 }
