@@ -12,6 +12,26 @@ type Span<T> = {
     isStart: boolean;
 };
 
+/**
+ * Whether a link marker can open anywhere in the string. `getCharWidths`
+ * only leaves its "outside a marker" state after reading one of these.
+ */
+function hasLinkMarkerStart(string: string): boolean {
+    return (
+        string.includes('__EDITOR_LINK__') || string.includes('__FILE_LINK__')
+    );
+}
+
+/**
+ * Screen width of the UTF-16 code unit at `index`. Printable ASCII is one
+ * column wide in wcwidth's tables (not a control character, below the first
+ * combining character U+0300 and the first wide character U+1100).
+ */
+function charWidth(string: string, index: number): number {
+    const code = string.charCodeAt(index);
+    return code >= 0x20 && code < 0x7f ? 1 : wcwidth(string[index]);
+}
+
 export class SpannedString<T> {
     private _string: string = '';
     private _spanMarkers: (Span<T>[] | undefined)[] = [undefined];
@@ -56,7 +76,9 @@ export class SpannedString<T> {
         const endIndex = startIndex + string.length;
 
         this._string += string;
-        this._spanMarkers = this._spanMarkers.concat(new Array(string.length));
+        // One empty marker slot per new character. The array belongs to this
+        // string alone, so it can grow in place.
+        this._spanMarkers.length += string.length;
 
         for (const attribute of attributes) {
             this.addSpan(startIndex, endIndex, attribute);
@@ -70,16 +92,16 @@ export class SpannedString<T> {
 
         // The trailing span marker of this string and leading span marker of
         // the other string will overlap, so we need to merge it
-        const spanMarkers = this._spanMarkers.concat(
-            new Array(other._spanMarkers.length - 1)
-        );
-        const overlappingSpanIndex = this._spanMarkers.length - 1;
-        for (
-            let otherIndex = 0;
-            otherIndex < other._spanMarkers.length;
-            otherIndex++
-        ) {
-            const otherSpans = other._spanMarkers[otherIndex];
+        // Grows in place, like appendString. Appending a string to itself
+        // reads from a copy of the markers, as if they had not grown yet.
+        const otherSpanMarkers =
+            other === this ? other._spanMarkers.slice() : other._spanMarkers;
+        const otherLength = otherSpanMarkers.length;
+        const spanMarkers = this._spanMarkers;
+        const overlappingSpanIndex = spanMarkers.length - 1;
+        spanMarkers.length += otherLength - 1;
+        for (let otherIndex = 0; otherIndex < otherLength; otherIndex++) {
+            const otherSpans = otherSpanMarkers[otherIndex];
             if (otherSpans) {
                 const index = otherIndex + overlappingSpanIndex;
                 spanMarkers[index] = spanMarkers[index] ?? [];
@@ -92,7 +114,6 @@ export class SpannedString<T> {
                 );
             }
         }
-        this._spanMarkers = spanMarkers;
         this._nextId = this._nextId + other._nextId;
 
         return this;
@@ -180,7 +201,17 @@ export class SpannedString<T> {
      * Link markers are excluded from width calculation.
      */
     getWidth(): number {
-        return this.getCharWidths().reduce((a, b) => a + b, 0);
+        const string = this._string;
+        if (hasLinkMarkerStart(string)) {
+            return this.getCharWidths().reduce((a, b) => a + b, 0);
+        }
+        // No link marker: every character counts, so add the widths up
+        // without building the per-character array.
+        let width = 0;
+        for (let i = 0; i < string.length; i++) {
+            width += charWidth(string, i);
+        }
+        return width;
     }
 
     /**
@@ -188,6 +219,16 @@ export class SpannedString<T> {
      * Editor link and file link markers are treated as zero-width.
      */
     getCharWidths(): number[] {
+        if (!hasLinkMarkerStart(this._string)) {
+            // No link marker can start, so no character is inside one.
+            const string = this._string;
+            const widths: number[] = [];
+            for (let i = 0; i < string.length; i++) {
+                widths.push(charWidth(string, i));
+            }
+            return widths;
+        }
+
         const charWidths: number[] = [];
         let insideMarker = false;
         let markerBuffer = '';
@@ -229,6 +270,26 @@ export class SpannedString<T> {
         }
 
         return charWidths;
+    }
+
+    /**
+     * Whether the predicate accepts the attribute of any span on the string,
+     * wherever that span starts and ends.
+     */
+    someAttribute(predicate: (attribute: T) => boolean): boolean {
+        const spanMarkers = this._spanMarkers;
+        for (let index = 0; index < spanMarkers.length; index++) {
+            const spans = spanMarkers[index];
+            if (spans === undefined) {
+                continue;
+            }
+            for (const span of spans) {
+                if (span.isStart && predicate(span.attribute)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     *iterSubstrings(): IterableIterator<[string, T[]]> {

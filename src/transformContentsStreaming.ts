@@ -5,6 +5,23 @@ import { iterReplaceTabsWithSpaces } from './iterReplaceTabsWithSpaces';
 import { iterSideBySideDiffs } from './iterSideBySideDiffs';
 import { iterWithNewlines } from './iterWithNewlines';
 
+/**
+ * The formatted output for a diff read from `input`, one line (with its
+ * newline) at a time.
+ */
+export function iterTransformedLines(
+    context: Context,
+    input: Readable
+): AsyncIterable<string> {
+    return iterWithNewlines(
+        context,
+        iterSideBySideDiffs(
+            context,
+            iterReplaceTabsWithSpaces(context, iterlinesFromReadable(input))
+        )
+    );
+}
+
 export function transformContentsStreaming(
     context: Context,
     input: Readable,
@@ -12,16 +29,7 @@ export function transformContentsStreaming(
 ): Promise<void> {
     return new Promise((resolve, reject) => {
         const transformedInput = Readable.from(
-            iterWithNewlines(
-                context,
-                iterSideBySideDiffs(
-                    context,
-                    iterReplaceTabsWithSpaces(
-                        context,
-                        iterlinesFromReadable(input)
-                    )
-                )
-            )
+            iterTransformedLines(context, input)
         );
 
         stream.pipeline(transformedInput, output, (err) => {
