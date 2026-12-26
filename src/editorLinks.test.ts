@@ -1,3 +1,4 @@
+import * as path from 'path';
 import {
     createEditorLink,
     createFileLink,
@@ -28,12 +29,16 @@ test('text without link markers is returned as it is', () => {
 });
 
 test('a file link and an editor link become OSC 8 hyperlinks', () => {
+    // '/repo/src/a.ts' on POSIX; a drive path with backslashes on Windows
+    const absolutePath = path.resolve('/repo', 'src/a.ts');
     expect(replaceEditorLinks(createFileLink('src/a.ts', '/repo'))).toEqual(
-        '\x1b]8;;file:///repo/src/a.ts\x1b\\src/a.ts\x1b]8;;\x1b\\'
+        `\x1b]8;;file://${absolutePath}\x1b\\src/a.ts\x1b]8;;\x1b\\`
     );
     expect(
         replaceEditorLinks(createEditorLink('src/a.ts', 12, 1, '12', '/repo'))
-    ).toEqual('\x1b]8;;cursor://file/repo/src/a.ts:12:1\x1b\\12\x1b]8;;\x1b\\');
+    ).toEqual(
+        `\x1b]8;;cursor://file${absolutePath}:12:1\x1b\\12\x1b]8;;\x1b\\`
+    );
 });
 
 test('same result as building the regexes on every call', () => {
